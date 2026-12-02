@@ -289,7 +289,7 @@ class PageRepo
             throw new PermissionsException('User does not have permission to create a page within the new parent');
         }
 
-        return (new DatabaseTransaction(function () use ($page, $parent) {
+        $result = (new DatabaseTransaction(function () use ($page, $parent) {
             $page->chapter_id = ($parent instanceof Chapter) ? $parent->id : null;
             $newBookId = ($parent instanceof Chapter) ? $parent->book->id : $parent->id;
             $this->parentChanger->changeBook($page, $newBookId);
@@ -301,6 +301,10 @@ class PageRepo
 
             return $parent;
         }))->run();
+
+        $page->indexForSearch();
+
+        return $result;
     }
 
     /**

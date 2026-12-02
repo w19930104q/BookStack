@@ -98,7 +98,7 @@ class ChapterRepo
             throw new PermissionsException('User does not have permission to create a chapter within the chosen book');
         }
 
-        return (new DatabaseTransaction(function () use ($chapter, $parent) {
+        $result = (new DatabaseTransaction(function () use ($chapter, $parent) {
             $this->parentChanger->changeBook($chapter, $parent->id);
             $chapter->rebuildPermissions();
             Activity::add(ActivityType::CHAPTER_MOVE, $chapter);
@@ -107,5 +107,10 @@ class ChapterRepo
 
             return $parent;
         }))->run();
+
+        $chapter->indexForSearch();
+        $chapter->pages()->withTrashed()->get()->each(fn ($page) => $page->indexForSearch());
+
+        return $result;
     }
 }

@@ -10,6 +10,7 @@ class ParentChanger
 {
     public function __construct(
         protected SlugGenerator $slugGenerator,
+        protected SlugHistory $slugHistory,
         protected ReferenceUpdater $referenceUpdater
     ) {
     }
@@ -21,6 +22,7 @@ class ParentChanger
     {
         $oldUrl = $child->getUrl();
 
+        $this->slugHistory->recordForEntity($child);
         $child->book_id = $newBookId;
         $child->unsetRelation('book');
         $this->slugGenerator->regenerateForEntity($child);
