@@ -68,6 +68,18 @@ class GroupSyncService
     }
 
     /**
+     * Get the IDs of the user's current roles that are externally managed
+     * (have an external_auth_id set on the role).
+     */
+    protected function getExternallyManagedRoleIds(User $user): Collection
+    {
+        return $user->roles()
+            ->whereNotNull('external_auth_id')
+            ->where('external_auth_id', '!=', '')
+            ->pluck('roles.id');
+    }
+
+    /**
      * Sync the groups to the user roles for the current user.
      */
     public function syncUserWithFoundGroups(User $user, array $userGroups, bool $detachExisting): void
@@ -80,6 +92,13 @@ class GroupSyncService
             $user->roles()->sync($groupsAsRoles);
             $user->attachDefaultRole();
         } else {
+            // Detach externally-managed roles that are no longer matched,
+            // ensuring directory-side role changes are reflected on login.
+            $externallyManagedIds = $this->getExternallyManagedRoleIds($user);
+            $rolesToDetach = $externallyManagedIds->diff($groupsAsRoles);
+            if ($rolesToDetach->isNotEmpty()) {
+                $user->roles()->detach($rolesToDetach->values()->all());
+            }
             $user->roles()->syncWithoutDetaching($groupsAsRoles);
         }
     }
