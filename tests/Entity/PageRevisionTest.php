@@ -6,6 +6,7 @@ use BookStack\Activity\ActivityType;
 use BookStack\Entities\Models\Page;
 use BookStack\Entities\Models\PageRevision;
 use BookStack\Permissions\Permission;
+use BookStack\Uploads\Attachment;
 use Tests\TestCase;
 
 class PageRevisionTest extends TestCase
@@ -413,5 +414,193 @@ class PageRevisionTest extends TestCase
         }
 
         $this->actingAs($user);
+    }
+
+    public function test_revision_snapshots_attachments_when_created()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        $this->files->uploadAttachmentFile($this, 'file_a.txt', $page->id);
+        $this->files->uploadAttachmentFile($this, 'file_b.txt', $page->id);
+
+        $this->createRevisions($page, 1, ['name' => 'v1 with attachments', 'html' => '<p>v1</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $revision */
+        $revision = $page->revisions()->where('name', 'like', '%v1%')->first();
+
+        $snapshots = $revision->revisionAttachments()->orderBy('order')->get();
+
+        $this->assertCount(2, $snapshots);
+        $this->assertEquals('file_a.txt', $snapshots[0]->name);
+        $this->assertEquals('file_b.txt', $snapshots[1]->name);
+
+        $this->files->deleteAllAttachmentFiles();
+    }
+
+    public function test_revision_restore_recreates_snapshotted_attachments()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        // Upload initial attachments and create revision (revision #2, since page starts with #1)
+        $this->files->uploadAttachmentFile($this, 'file_original.txt', $page->id);
+        $this->createRevisions($page, 1, ['name' => 'page with file_original', 'html' => '<p>original content</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $revWithAttachment */
+        $revWithAttachment = $page->revisions()->where('name', 'like', '%file_original%')->first();
+
+        // Upload a new attachment and update page (creates a new revision)
+        $this->files->uploadAttachmentFile($this, 'file_new.txt', $page->id);
+        $this->createRevisions($page, 1, ['name' => 'page with file_new', 'html' => '<p>new content</p>']);
+        $page->refresh();
+
+        // Verify current state: 2 attachments, new content
+        $this->assertEquals(2, $page->attachments()->count());
+        $this->assertEquals('<p>new content</p>', $page->html);
+
+        // Restore to revision with file_original
+        $this->put($page->getUrl() . '/revision/' . $revWithAttachment->revision_number . '/restore');
+        $page->refresh();
+
+        // Content should be restored
+        $this->assertEquals('<p>original content</p>', $page->html);
+
+        // Attachments should be restored: only file_original.txt, NOT file_new.txt
+        $attachments = $page->attachments()->get();
+        $this->assertCount(1, $attachments);
+        $this->assertEquals('file_original.txt', $attachments[0]->name);
+
+        $this->assertDatabaseMissing('attachments', ['name' => 'file_new.txt']);
+        $this->assertDatabaseHas('attachments', ['name' => 'file_original.txt']);
+
+        $this->files->deleteAllAttachmentFiles();
+    }
+
+    public function test_revision_restore_handles_deleted_attachments_in_snapshot()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        // Upload attachment and create a revision capturing it
+        $this->files->uploadAttachmentFile($this, 'will_be_deleted.txt', $page->id);
+        $this->createRevisions($page, 1, ['name' => 'v1', 'html' => '<p>v1</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $rev1 */
+        $rev1 = $page->revisions()->where('name', 'v1')->first();
+
+        // Manually delete the attachment (simulating a scenario where it was removed
+        // after the revision was created but before restoration)
+        $attachment = Attachment::query()->where('name', 'will_be_deleted.txt')->first();
+        $attachment->delete();
+
+        // Update page to create a new revision without that attachment
+        $this->createRevisions($page, 1, ['name' => 'v2', 'html' => '<p>v2 without attachment</p>']);
+        $page->refresh();
+
+        // Restore to v1 which had the attachment
+        $this->put($page->getUrl() . '/revision/' . $rev1->revision_number . '/restore');
+        $page->refresh();
+
+        // Content restored
+        $this->assertEquals('<p>v1</p>', $page->html);
+
+        // Attachment is recreated from snapshot
+        $this->assertDatabaseHas('attachments', ['name' => 'will_be_deleted.txt', 'uploaded_to' => $page->id]);
+
+        $this->files->deleteAllAttachmentFiles();
+    }
+
+    public function test_revision_restore_preserves_attachment_ordering()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        // Upload 3 attachments
+        $this->files->uploadAttachmentFile($this, 'first.txt', $page->id);
+        $this->files->uploadAttachmentFile($this, 'second.txt', $page->id);
+        $this->files->uploadAttachmentFile($this, 'third.txt', $page->id);
+
+        $this->createRevisions($page, 1, ['name' => 'v1 three files', 'html' => '<p>v1</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $rev1 */
+        $rev1 = $page->revisions()->where('name', 'v1 three files')->first();
+
+        // Add a 4th attachment and update
+        $this->files->uploadAttachmentFile($this, 'fourth.txt', $page->id);
+        $this->createRevisions($page, 1, ['name' => 'v2 four files', 'html' => '<p>v2</p>']);
+        $page->refresh();
+
+        // Restore to v1
+        $this->put($page->getUrl() . '/revision/' . $rev1->revision_number . '/restore');
+        $page->refresh();
+
+        // Should have exactly the 3 original attachments in correct order
+        $attachments = $page->attachments()->orderBy('order')->get();
+        $this->assertCount(3, $attachments);
+        $this->assertEquals('first.txt', $attachments[0]->name);
+        $this->assertEquals('second.txt', $attachments[1]->name);
+        $this->assertEquals('third.txt', $attachments[2]->name);
+
+        $this->files->deleteAllAttachmentFiles();
+    }
+
+    public function test_revision_restore_handles_no_attachments_in_either_state()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        $this->createRevisions($page, 1, ['name' => 'v1 no files', 'html' => '<p>v1</p>']);
+        $this->createRevisions($page, 1, ['name' => 'v2 no files', 'html' => '<p>v2</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $rev1 */
+        $rev1 = $page->revisions()->where('name', 'v1 no files')->first();
+
+        $this->put($page->getUrl() . '/revision/' . $rev1->revision_number . '/restore');
+        $page->refresh();
+
+        $this->assertEquals('<p>v1</p>', $page->html);
+        $this->assertCount(0, $page->attachments()->get());
+    }
+
+    public function test_revision_restore_with_external_link_attachments()
+    {
+        $this->asAdmin();
+        $page = $this->entities->page();
+
+        // Add an external link attachment
+        $this->post('attachments/link', [
+            'attachment_link_url'         => 'https://example.com/doc',
+            'attachment_link_name'        => 'External Doc',
+            'attachment_link_uploaded_to' => $page->id,
+        ]);
+
+        $this->createRevisions($page, 1, ['name' => 'v1 with link', 'html' => '<p>v1</p>']);
+        $page->refresh();
+
+        /** @var PageRevision $rev1 */
+        $rev1 = $page->revisions()->where('name', 'v1 with link')->first();
+
+        // Add file attachment and update
+        $this->files->uploadAttachmentFile($this, 'extra.txt', $page->id);
+        $this->createRevisions($page, 1, ['name' => 'v2 extra', 'html' => '<p>v2</p>']);
+        $page->refresh();
+
+        // Restore to v1
+        $this->put($page->getUrl() . '/revision/' . $rev1->revision_number . '/restore');
+        $page->refresh();
+
+        $attachments = $page->attachments()->get();
+        $this->assertCount(1, $attachments);
+        $this->assertEquals('External Doc', $attachments[0]->name);
+        $this->assertTrue((bool) $attachments[0]->external);
+        $this->assertEquals('https://example.com/doc', $attachments[0]->path);
+
+        $this->files->deleteAllAttachmentFiles();
     }
 }

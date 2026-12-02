@@ -8,6 +8,7 @@ use BookStack\Users\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * Class PageRevision.
@@ -27,6 +28,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int    $revision_number
  * @property Page   $page
  * @property-read ?User $createdBy
+ * @property-read \Illuminate\Database\Eloquent\Collection<int, PageRevisionAttachment> $revisionAttachments
  */
 class PageRevision extends Model implements Loggable
 {
@@ -90,5 +92,13 @@ class PageRevision extends Model implements Loggable
     public function logDescriptor(): string
     {
         return "Revision #{$this->revision_number} (ID: {$this->id}) for page ID {$this->page_id}";
+    }
+
+    /**
+     * Get the attachment snapshots associated with this revision.
+     */
+    public function revisionAttachments(): HasMany
+    {
+        return $this->hasMany(PageRevisionAttachment::class, 'revision_id');
     }
 }

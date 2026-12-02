@@ -5,9 +5,11 @@ namespace BookStack\Entities\Repos;
 use BookStack\Activity\ActivityType;
 use BookStack\Entities\Models\Page;
 use BookStack\Entities\Models\PageRevision;
+use BookStack\Entities\Models\PageRevisionAttachment;
 use BookStack\Entities\Queries\PageRevisionQueries;
 use BookStack\Exceptions\RevisionDeleteException;
 use BookStack\Facades\Activity;
+use BookStack\Uploads\Attachment;
 use BookStack\Util\HtmlContentFilter;
 use BookStack\Util\HtmlContentFilterConfig;
 use Exception;
@@ -43,9 +45,35 @@ class RevisionRepo
 
         $revision->save();
 
+        $this->snapshotAttachments($revision, $page);
         $this->deleteOldRevisions($page);
 
         return $revision;
+    }
+
+    /**
+     * Snapshot the current attachments of the page into the revision.
+     */
+    protected function snapshotAttachments(PageRevision $revision, Page $page): void
+    {
+        $attachments = Attachment::query()
+            ->where('uploaded_to', '=', $page->id)
+            ->orderBy('order', 'asc')
+            ->get();
+
+        foreach ($attachments as $attachment) {
+            PageRevisionAttachment::create([
+                'revision_id'   => $revision->id,
+                'attachment_id' => $attachment->id,
+                'name'          => $attachment->name,
+                'path'          => $attachment->path,
+                'extension'     => $attachment->extension,
+                'external'      => $attachment->external,
+                'order'         => $attachment->order,
+                'created_by'    => $attachment->created_by,
+                'updated_by'    => $attachment->updated_by,
+            ]);
+        }
     }
 
     /**

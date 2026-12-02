@@ -8,6 +8,7 @@ use BookStack\Entities\Models\Chapter;
 use BookStack\Entities\Models\Entity;
 use BookStack\Entities\Models\Page;
 use BookStack\Entities\Models\PageRevision;
+use BookStack\Entities\Models\PageRevisionAttachment;
 use BookStack\Entities\Models\PageUpdateDraft;
 use BookStack\Entities\Queries\EntityQueries;
 use BookStack\Entities\Tools\BookContents;
@@ -21,6 +22,8 @@ use BookStack\Facades\Activity;
 use BookStack\Permissions\Permission;
 use BookStack\References\ReferenceStore;
 use BookStack\References\ReferenceUpdater;
+use BookStack\Uploads\Attachment;
+use BookStack\Uploads\AttachmentService;
 use BookStack\Util\DatabaseTransaction;
 use Exception;
 
@@ -231,6 +234,7 @@ class PageRepo
 
     /**
      * Restores a revision's content back into a page.
+     * Also restores the attachment state from the revision snapshot.
      */
     public function restoreRevision(Page $page, int $revisionId): Page
     {
@@ -255,6 +259,9 @@ class PageRepo
         $page->indexForSearch();
         $this->referenceStore->updateForEntity($page);
 
+        // Restore attachment state from the revision snapshot
+        $this->restoreRevisionAttachments($page, $revision);
+
         $changelog = trans('entities.pages_revision_restored_from', ['id' => strval($revision->revision_number), 'summary' => $revision->changelog]);
         $this->revisionRepo->storeNewForPage($page, $changelog);
 
@@ -268,6 +275,57 @@ class PageRepo
         $this->baseRepo->sortParent($page);
 
         return $page;
+    }
+
+    /**
+     * Restore the attachment state of a page to match the snapshot stored
+     * in the given revision. Attachments present in the snapshot but missing
+     * from the current page are recreated. Attachments present on the page
+     * but absent from the snapshot are deleted.
+     */
+    protected function restoreRevisionAttachments(Page $page, PageRevision $revision): void
+    {
+        $attachmentService = app()->make(AttachmentService::class);
+
+        $snapshots = PageRevisionAttachment::query()
+            ->where('revision_id', '=', $revision->id)
+            ->orderBy('order', 'asc')
+            ->get();
+
+        $currentAttachments = Attachment::query()
+            ->where('uploaded_to', '=', $page->id)
+            ->get();
+
+        $snapshotIds = $snapshots->pluck('attachment_id')->toArray();
+        $currentIds = $currentAttachments->pluck('id')->toArray();
+
+        // Delete attachments that are on the page but NOT in the revision snapshot
+        $idsToDelete = array_diff($currentIds, $snapshotIds);
+        foreach ($idsToDelete as $attachmentId) {
+            $attachment = $currentAttachments->firstWhere('id', $attachmentId);
+            if ($attachment) {
+                $attachmentService->deleteFile($attachment);
+            }
+        }
+
+        // Recreate attachments that are in the snapshot but NOT on the page
+        $idsToRestore = array_diff($snapshotIds, $currentIds);
+        foreach ($idsToRestore as $attachmentId) {
+            $snapshot = $snapshots->firstWhere('attachment_id', $attachmentId);
+            if ($snapshot) {
+                Attachment::forceCreate([
+                    'id'          => $snapshot->attachment_id,
+                    'name'        => $snapshot->name,
+                    'path'        => $snapshot->path,
+                    'extension'   => $snapshot->extension,
+                    'external'    => $snapshot->external,
+                    'uploaded_to' => $page->id,
+                    'order'       => $snapshot->order,
+                    'created_by'  => $snapshot->created_by,
+                    'updated_by'  => user()->id,
+                ]);
+            }
+        }
     }
 
     /**
